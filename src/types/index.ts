@@ -25,6 +25,7 @@ export interface BackupHistoryItem {
   triggeredBy?: string | null; // 触发操作人用户名 (如 admin, operator1)
   databases: string[];
   sourceFolders?: string[]; // 备份的源文件夹列表
+  copiedFolderNames?: string[];
   filePath: string; // 主备份文件路径或所在目录绝对路径
   filePaths?: string[]; // 包含所有生成的独立 SQL 文件路径列表
   targetDirectory?: string; // 本次备份文件与复制文件夹所在的完整目录
@@ -94,6 +95,7 @@ export interface UserItem {
   id: string;
   username: string;
   passwordHash: string;
+  sessionVersion?: string;
   salt: string;
   role: UserRole;
   active: boolean;
@@ -113,6 +115,7 @@ export interface UserPublicInfo {
 
 // 会话 Payload
 export interface SessionPayload {
+  version?: string;
   userId: string;
   username: string;
   role: UserRole;

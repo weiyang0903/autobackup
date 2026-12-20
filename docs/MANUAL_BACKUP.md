@@ -24,9 +24,9 @@ sequenceDiagram
 
     User->>UI: 勾选目标数据库并点击 Export Now
     UI->>Middleware: POST 请求 (携带会话 Cookie)
-    Middleware->>Middleware: 验签通过，注入 x-user-name 请求头
+    Middleware->>Middleware: 校验签名和有效期
     Middleware->>API: 转发请求 (databases, customBackupDir)
-    API->>API: 校验数据库名与目标路径合法性，读取操作人用户名
+    API->>API: 核验账号和会话版本，从用户记录读取用户名并校验备份参数
     API->>Storage: 构建 Immediate_Manual_Export/YYYY-MM-DD 目录并递归创建
     API->>Storage: 在该子目录下创建临时输出文件 (.sql.tmp)
     API->>Dump: 启动子进程执行 mysqldump 并流式写入
@@ -55,7 +55,7 @@ sequenceDiagram
    - 第二级目录：`YYYY-MM-DD/`（例如 `2026-09-09/`）；
    - 最终完整路径：`backups/Immediate_Manual_Export/2026-09-09/{db}_{YYYY-MM-DD_HHmmss}.sql`。
 2. **智能追加**：
-   - 若当天该日期目录已存在，系统直接将新的手动备份文件存入其中，不重复创建或报错。
+   - 同日记录共用日期目录，体积仅统计本次导出的字节。同名文件存在时在扩展名前追加 UUID，避免同秒重复导出覆盖文件。
 3. **文件命名格式与多库独立拆分机制**：
    - **单库导出**：`{databaseName}_{YYYY-MM-DD_HHmmss}.sql`（例如 `shop_db_2026-09-10_153000.sql`）；
    - **多库批量导出**：系统依次为每一个选中的数据库独立执行导出，在当前日期目录下分别生成各自专属的 `.sql` 文件（例如 `db1_2026-09-10_153000.sql` 和 `db2_2026-09-10_153000.sql`），彻底杜绝多数据库混杂在单文件内；
@@ -63,6 +63,7 @@ sequenceDiagram
      - 单库导出 ZIP 命名：`{databaseName}_backup_{id}.zip`（例如 `shop_db_backup_b_1789001.zip`）；
      - 多库批量导出 ZIP 命名：`multiple_{count}_dbs_backup_{id}.zip`（例如 `multiple_3_dbs_backup_b_1789001.zip`），同一个压缩包内并列包含各个独立的 `.sql` 脚本文件。
 4. **`mysqldump` 参数组合**：
+   - 连接密码通过子进程的 `MYSQL_PWD` 提供，不写入命令行。导出进程以零状态退出、文件写入完成且非空时，才会发布正式文件。
    - `--routines`：导出存储过程和自定义函数；
    - `--triggers`：导出数据表关联的触发器；
    - `--single-transaction`：针对 InnoDB 引擎开启一致性非阻塞快照导出，避免锁死生产表。

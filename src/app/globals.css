@@ -1,5 +1,54 @@
 @import "tailwindcss";
 
+@layer components {
+  .panel {
+    @apply min-w-0 bg-white border border-slate-200 rounded-xl p-5 text-xs shadow-sm;
+  }
+  .section-title {
+    @apply flex items-center gap-2 text-base text-slate-900 font-semibold;
+  }
+  .section-title > svg {
+    @apply text-blue-600 shrink-0;
+  }
+  .toolbar {
+    @apply flex flex-wrap items-center justify-between gap-3;
+  }
+  .field {
+    @apply w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500;
+  }
+  .action {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50;
+  }
+  .primary {
+    @apply bg-blue-600 border-blue-600 text-white hover:bg-blue-700;
+  }
+  .purple {
+    @apply bg-purple-600 border-purple-600 text-white hover:bg-purple-700;
+  }
+  .danger {
+    @apply text-red-600 hover:bg-red-50;
+  }
+  .empty {
+    @apply py-10 px-3 text-center text-xs text-slate-500 bg-slate-50 rounded-lg border border-dashed border-slate-200;
+  }
+  .data-table {
+    @apply w-full text-left text-xs whitespace-nowrap;
+  }
+  .data-table th {
+    @apply bg-slate-50 font-semibold text-slate-600;
+  }
+  .data-table :is(th, td) {
+    @apply px-3 py-2.5;
+  }
+  .data-table tbody tr {
+    @apply border-t border-slate-200 hover:bg-slate-50;
+  }
+}
+
+button:enabled { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+dialog::backdrop { background: rgb(15 23 42 / 40%); }
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);

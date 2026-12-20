@@ -9,7 +9,7 @@
 系统为保障备份灾备资产与服务器运维的安全，引入了轻量化、零外部数据库依赖的用户认证与权限管控体系：
 1. **身份认证**：用户需通过用户名与密码登录系统，未登录用户无法直接访问控制台或调用备份与调度接口；
 2. **安全存储**：用户数据持久化存储于 `data/users.json`，使用 Node.js 原生 `crypto.scrypt` 强哈希配合 16 字节随机 Salt 存储密码，杜绝明文泄露风险；
-3. **开箱即用 (Out of the Box)**：初次部署并首次启动系统时，若不存在管理员账号，系统将自动初始化内置超级管理员账号 `admin / admin123`；
+3. **开箱即用 (Out of the Box)**：首次提交格式有效的登录请求时，若不存在管理员账号，系统将自动初始化内置超级管理员账号 `admin / admin123`；
 4. **双角色权限矩阵 (RBAC)**：
    - **Admin（系统管理员）**：拥有全系统所有权限，包含用户管理（添加、启停、重置密码、删除）、全局配置、手动/定时备份、ZIP 下载、物理备份文件与历史记录删除；
    - **Operator（运维操作员）**：日常运维角色，可执行手动备份、增删改查定时调度、查看历史并下载 ZIP 包、修改个人登录密码；**严禁删除历史备份与磁盘物理文件，无权访问用户管理模块**。
@@ -60,7 +60,7 @@ sequenceDiagram
         AuthAPI-->>User: 返回 401/403 错误信息
     else 校验成功
         AuthAPI->>Storage: 更新 lastLogin 登录时间戳
-        AuthAPI->>AuthAPI: createSessionToken() 生成加密会话 Token
+        AuthAPI->>AuthAPI: createSessionToken() 生成签名会话 Token
         AuthAPI-->>User: 返回登录成功 + Set-Cookie: autobackup_session (HttpOnly, 7天)
         User->>Page: 自动跳转至主控制台
     end
@@ -85,7 +85,7 @@ sequenceDiagram
 
     alt Operator 试图调用删除备份接口
         User->>HistoryAPI: DELETE /api/history?id=xxx
-        HistoryAPI->>HistoryAPI: 校验请求者角色 (x-user-role !== "admin")
+        HistoryAPI->>HistoryAPI: 校验用户记录中的管理员角色
         HistoryAPI-->>User: 拦截并返回 403 Forbidden
     end
 ```
@@ -105,7 +105,7 @@ sequenceDiagram
 ### 4.2 修改个人密码
 1. 登录后，在页面顶部右上角点击**钥匙图标**（Change Password）；
 2. 弹窗中依次输入：当前密码、新密码（至少 6 位）、确认新密码；
-3. 点击 **"Update Password"**，更新成功后下次登录即刻生效。
+3. 点击 **"Update Password"**，当前浏览器继续使用新会话，其他会话需重新登录。
 
 ### 4.3 管理用户账号 (Admin 专属)
 1. 以 Admin 身份登录，顶部导航右侧将出现 **"Users"** 专属管理入口；
@@ -128,10 +128,10 @@ sequenceDiagram
 3. **会话安全规则与纵深防御机制 (Multi-Layer Defense & Session Security)**：
    - Cookie 启用 `HttpOnly`（JavaScript 脚本不可读，防 XSS 窃取）；
    - Cookie 启用 `SameSite=Lax` 与 `Path=/`，防范 CSRF 跨站伪造；
-   - Cookie 传输安全控制：默认遵循 `NODE_ENV === "production"`，支持通过 `.env` 中的 `COOKIE_SECURE=true/false` 显式覆盖（生产 HTTPS 环境下启用 `Secure` 确保仅加密链路传输；内网 HTTP 部署时可设为 `false` 防止浏览器丢弃 Cookie）；
+   - Cookie 传输安全控制：仅在 `COOKIE_SECURE=true` 时启用 Secure，使用 HTTPS 部署时应开启。
    - 会话 Token 包含 HMAC-SHA256 服务端签名，篡改任何载荷将导致签名校验失败并失效；
-   - **Edge 中间件校验 (L1 防线)**：在 Next.js Edge Middleware 中原生验证 HMAC 签名与过期时间戳，拦截非法请求并重定向至 `/login`，同时主动下发清空指令清除损坏的 Cookie；
-   - **服务端实体与激活状态核验 (L2 防线 - `verifyAuthenticatedUser`)**：所有业务 API（数据库、调度、历史、手动导出、系统状态、用户管理）均严格校验 Token 中 `userId` 是否真实存在于 `data/users.json` 且状态处于 `active === true`。如遇账号被注销、禁用或数据重置，API 统一返回 401 并立即通过 `Set-Cookie` 清除浏览器旧 Cookie，根除“幽灵孤儿会话”；
+   - **代理校验**：`proxy.ts` 在 Node.js 环境校验 HMAC 签名和到期时间，拒绝格式异常的会话并清理无效 Cookie。未设置 `SESSION_SECRET` 时，系统在 `data/.session-secret` 保存本地随机密钥，旧版默认密钥签发的会话需要重新登录。
+   - **服务端实体与激活状态核验 (L2 防线 - `verifyAuthenticatedUser`)**：所有业务 API（数据库、调度、历史、手动导出、系统状态、用户管理）均严格校验 Token 中 `userId` 是否真实存在于 `data/users.json` 且状态处于 `active === true`，同时核对用户名、角色与会话版本。每次鉴权检查用户文件版本，文件有变化时重新加载。改密、重置密码、禁用及角色变更会撤销旧会话，自助改密会为当前浏览器重新签发 Cookie。如遇账号被注销、禁用或数据重置，API 统一返回 401 并立即通过 `Set-Cookie` 清除浏览器旧 Cookie，根除“幽灵孤儿会话”；
    - **前端认证守卫与 401 联动重定向 (L3 防线)**：控制台首页在初始加载时先行核验 `/api/auth/me`，未通过认证前展示认证检查过渡态，防止未经认证或孤儿会话状态下渲染操作看板；任一接口响应 401 时前端均立即中断并重定向至 `/login`。
 4. **审计与操作者追踪**：
    - 所有由用户界面手动触发的备份任务，均会在备份历史记录中写入 `triggeredBy` 属性；

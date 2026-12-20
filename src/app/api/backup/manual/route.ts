@@ -1,37 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
+import { authenticated, readBody } from "@/lib/api";
 import { executeBackup } from "@/lib/dump";
-import { ManualBackupRequest } from "@/types";
-import { verifyAuthenticatedUser } from "@/lib/auth";
+import { check } from "@/lib/errors";
 
-export async function POST(req: NextRequest) {
-  const auth = verifyAuthenticatedUser(req);
-  if (!auth.authenticated || !auth.user) return auth.response!;
-
-  try {
-    const body = (await req.json()) as ManualBackupRequest;
-
-    if (!body.databases || !Array.isArray(body.databases) || body.databases.length === 0) {
-      return NextResponse.json(
-        { success: false, error: "Please select at least one database to backup." },
-        { status: 400 }
-      );
-    }
-
-    const triggeredBy = auth.user.username || req.headers.get("x-user-name") || "manual";
-
-    const result = await executeBackup({
-      databases: body.databases,
-      customBackupDir: body.customBackupDir,
-      triggerType: "manual",
-      triggeredBy,
-    });
-
-    return NextResponse.json({ success: true, item: result });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json(
-      { success: false, error: message },
-      { status: 500 }
-    );
-  }
-}
+export const POST = authenticated(async (req, user) => {
+  const { databases, customBackupDir } = await readBody(req);
+  check(Array.isArray(databases) && databases.length, "Select at least one database to back up");
+  check(customBackupDir === undefined || typeof customBackupDir === "string", "Invalid backup directory");
+  const item = await executeBackup({ databases, customBackupDir, triggerType: "manual", triggeredBy: user.username });
+  return { success: true, item };
+});

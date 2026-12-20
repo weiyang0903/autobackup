@@ -1,128 +1,70 @@
-import mysql from "mysql2/promise";
-import fs from "fs";
-import { DatabaseInfo, SystemStatus } from "@/types";
+import mysql, { type RowDataPacket } from "mysql2/promise";
+import fs from "node:fs";
+import type { DatabaseInfo, SystemStatus } from "@/types";
 
-// 系统默认黑名单数据库（不作为业务备份目标，但可按需过滤）
-const SYSTEM_DATABASES = new Set([
-  "information_schema",
-  "performance_schema",
-  "mysql",
-  "sys",
-  "phpmyadmin",
-]);
+const system = new Set(["information_schema", "performance_schema", "mysql", "sys", "phpmyadmin"]);
 
-/**
- * 获取当前 MySQL 连接配置
- */
+export const dumpPath = () => process.env.MYSQLDUMP_PATH || "C:\\xampp\\mysql\\bin\\mysqldump.exe";
+export const defaultBackupDir = () => process.env.DEFAULT_BACKUP_DIR || "./backups";
+
 export function getDbConfig() {
+  const port = Number(process.env.DB_PORT || 3306);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid DB_PORT");
   return {
-    host: process.env.DB_HOST || "127.0.0.1",
-    port: parseInt(process.env.DB_PORT || "3306", 10),
-    user: process.env.DB_USER || "root",
-    password: process.env.DB_PASSWORD || "",
-    connectTimeout: 5000,
+    host: process.env.DB_HOST || "127.0.0.1", port, user: process.env.DB_USER || "root",
+    password: process.env.DB_PASSWORD || "", connectTimeout: 5000,
   };
 }
 
-/**
- * 测试 MySQL 连通性并返回系统整体状态
- */
 export async function checkSystemStatus(): Promise<SystemStatus> {
   const config = getDbConfig();
-  const mysqldumpPath =
-    process.env.MYSQLDUMP_PATH || "C:\\xampp\\mysql\\bin\\mysqldump.exe";
-  const defaultBackupDir = process.env.DEFAULT_BACKUP_DIR || "./backups";
-
-  const mysqldumpAvailable = fs.existsSync(
-    /* turbopackIgnore: true */ mysqldumpPath
-  );
-
-  let mysqlConnected = false;
-  let errorMessage: string | null = null;
-
+  const mysqldumpPath = dumpPath();
+  let errorMessage = null;
+  let connection;
   try {
-    const connection = await mysql.createConnection(config);
+    connection = await mysql.createConnection(config);
     await connection.ping();
-    await connection.end();
-    mysqlConnected = true;
-  } catch (err: unknown) {
-    mysqlConnected = false;
-    const error = err as { code?: string; message?: string };
-    if (error.code === "ECONNREFUSED") {
-      errorMessage = `Cannot connect to MySQL at ${config.host}:${config.port}. Please make sure MySQL is started in XAMPP Control Panel.`;
-    } else if (error.code === "ER_ACCESS_DENIED_ERROR") {
-      errorMessage = `Access denied for user '${config.user}'. Please check your DB_PASSWORD in .env.`;
-    } else {
-      errorMessage = error.message || "Unknown database connection error.";
-    }
+  } catch (err) {
+    const error = err as NodeJS.ErrnoException;
+    errorMessage = error.code === "ECONNREFUSED"
+      ? `Cannot connect to MySQL at ${config.host}:${config.port}. Check MySQL in XAMPP Control Panel.`
+      : error.code === "ER_ACCESS_DENIED_ERROR"
+      ? `Access denied for user '${config.user}'. Check DB_PASSWORD in .env.`
+      : error.message || "Database connection failed";
+  } finally {
+    await connection?.end();
   }
-
   return {
-    mysqlConnected,
-    dbHost: config.host,
-    dbPort: config.port,
-    dbUser: config.user,
-    mysqldumpAvailable,
-    mysqldumpPath,
-    defaultBackupDir,
-    errorMessage,
+    mysqlConnected: !errorMessage, errorMessage, dbHost: config.host, dbPort: config.port, dbUser: config.user,
+    mysqldumpPath, mysqldumpAvailable: !!fs.statSync(/* turbopackIgnore: true */ mysqldumpPath,
+      { throwIfNoEntry: false })?.isFile(), defaultBackupDir: defaultBackupDir(),
   };
 }
 
-/**
- * 获取所有可备份的用户数据库列表及元数据
- */
-export async function listDatabases(
-  includeSystem: boolean = false
-): Promise<DatabaseInfo[]> {
-  const config = getDbConfig();
-  const connection = await mysql.createConnection(config);
-
+export async function listDatabases(includeSystem = false): Promise<DatabaseInfo[]> {
+  const connection = await mysql.createConnection(getDbConfig());
   try {
-    const [rows] = await connection.query("SHOW DATABASES");
-    const dbList: DatabaseInfo[] = [];
-
-    const dbRows = rows as Array<{ Database: string }>;
-
-    for (const row of dbRows) {
-      const dbName = row.Database;
-      const isSystem = SYSTEM_DATABASES.has(dbName.toLowerCase());
-
-      if (!includeSystem && isSystem) {
-        continue;
+    const [rows] = await connection.query<RowDataPacket[]>("SHOW DATABASES");
+    const databases = rows.map(({ Database: name }) => ({
+      name, isSystem: system.has(name.toLowerCase()), tableCount: 0, sizeBytes: 0,
+    })).filter(db => includeSystem || !db.isSystem);
+    if (!databases.length) return [];
+    try {
+      const [stats] = await connection.query<RowDataPacket[]>(
+        `SELECT TABLE_SCHEMA AS db, COUNT(*) AS total, SUM(DATA_LENGTH + INDEX_LENGTH) AS bytes
+         FROM information_schema.tables WHERE TABLE_SCHEMA IN (?) GROUP BY TABLE_SCHEMA`,
+        [databases.map(db => db.name)]
+      );
+      const byName = new Map(stats.map(row => [row.db, row]));
+      for (const db of databases) {
+        const row = byName.get(db.name);
+        db.tableCount = Number(row?.total) || 0;
+        db.sizeBytes = Number(row?.bytes) || 0;
       }
-
-      // 尝试获取该数据库内表数量和大致大小
-      let tableCount = 0;
-      let sizeBytes = 0;
-
-      try {
-        const [tableStats] = await connection.query(
-          `SELECT 
-             COUNT(*) as count,
-             COALESCE(SUM(data_length + index_length), 0) as size
-           FROM information_schema.tables 
-           WHERE table_schema = ?`,
-          [dbName]
-        );
-        const stats = (tableStats as Array<{ count: number; size: string | number }>)[0];
-        if (stats) {
-          tableCount = Number(stats.count) || 0;
-          sizeBytes = Number(stats.size) || 0;
-        }
-      } catch {
-        // 如果没有权限读取 information_schema，则保留默认 0
-      }
-
-      dbList.push({
-        name: dbName,
-        tableCount,
-        sizeBytes,
-        isSystem,
-      });
+    } catch {
+      // Metadata may be unavailable while SHOW DATABASES is allowed.
     }
-
-    return dbList;
+    return databases;
   } finally {
     await connection.end();
   }

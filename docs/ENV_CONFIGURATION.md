@@ -24,7 +24,7 @@
 | `ALLOWED_SOURCE_ROOTS` | *(留空)* | 否 | 允许定时任务读取并归档的源文件夹根目录白名单（多路径以 `;` 分割）。配置后，所有源文件夹必须位于其中。 |
 | `BACKUP_TIMEZONE` | 系统本地时区 | 否 | 定时任务调度器所使用的时区（如 `Asia/Kuala_Lumpur`、`UTC`）。 |
 | `PORT` | `3003` | 否 | Web 控制台服务端监听端口。 |
-| `SESSION_SECRET` | 随机默认密钥 | 否 | 会话签名密钥（至少 32 字符），用于 HMAC-SHA256 签名校验。建议生产环境单独指定。 |
+| `SESSION_SECRET` | `data/.session-secret` | 否 | 缺省时自动生成 32 字节随机密钥并在本地保存。生产环境建议显式提供至少 32 字符的随机值，变更后需重新登录。 |
 | `INITIAL_ADMIN_PASSWORD` | `admin123` | 否 | 首次初始化创建 `admin` 账号时的初始密码（若已有 `data/users.json` 则忽略）。 |
 | `COOKIE_SECURE` | `false` | 否 | 是否启用仅 HTTPS 传输会话 Cookie（`secure: true`）。仅在以 HTTPS/SSL 协议对外提供服务时设为 `true`。 |
 
@@ -37,7 +37,7 @@
    - 服务端库通过统一入口 `getDbConfig()` 获取配置。
 2. **连接自检**：
    - 用户打开 Web 页面或点击 Refresh 时，后端 API `/api/system/status` 执行 `connection.ping()` 测试连通性；
-   - 同时通过 `fs.existsSync()` 校验 `MYSQLDUMP_PATH` 是否真实存在。
+   - 同时校验 `MYSQLDUMP_PATH` 指向已有文件。
 3. **安全与 Git 保护**：
    - 真实含有密码或环境专有路径的 `.env` 纳入 `.gitignore`；
    - 仓库仅跟踪不含敏感信息的 `.env.example`。
@@ -50,7 +50,7 @@
    - 系统的配置（`config.json`）、定时规则（`schedules.json`）、用户与权限账户（`users.json`）和备份历史（`history.json`）全部保存在 `data/` 目录下；
    - 严禁向用户 MySQL 内部创建配置表，杜绝因 MySQL 停机导致备份系统自身崩溃的死锁问题。
 2. **原子写入安全**：
-   - 对 `data/*.json` 的写入统一采用原子文件重命名机制（先写入 `.tmp` 临时文件，校验完整后原子替换），杜绝进程断电或中断产生损坏的 JSON 文件。
+   - 对 `data/*.json` 的写入统一采用原子文件重命名机制（先写入 `.tmp` 临时文件，再重命名替换）。只有文件缺失才会初始化，读取失败、JSON 损坏或顶层类型不符时停止更新并保留原文件。
 3. **数据初始化纯净化规则**：
    - 首次部署或用户清空重置 `data/*.json` 数据文件时，系统严格使用空数据初始值（如 `history.json` 和 `schedules.json` 初始化为空数组 `[]`，`users.json` 由内置逻辑安全创建初始管理员），绝不自动从 `.example` 拷贝业务示例假数据，保证全新环境 100% 干净。
 
@@ -75,4 +75,3 @@
 - ⚡ [docs/MANUAL_BACKUP.md](MANUAL_BACKUP.md) - 即时手动导出备份功能
 - ⏰ [docs/SCHEDULED_BACKUP.md](SCHEDULED_BACKUP.md) - 定时自动备份调度功能
 - 📂 [docs/BACKUP_HISTORY_MANAGEMENT.md](BACKUP_HISTORY_MANAGEMENT.md) - 备份历史与文件管理功能
-

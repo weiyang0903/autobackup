@@ -19,7 +19,7 @@
 
 无论采用开发模式还是生产模式，初次部署均需完成以下准备：
 
-1. **克隆或放置项目源码**至目标工作目录（例如 `C:\xampp\htdocs\autobackup`）。
+1. **克隆或放置项目源码**至目标工作目录（建议放在 Web 静态服务目录之外，例如 `C:\apps\autobackup`）。
 2. **复制环境变量文件**：
    在项目根目录下复制 `.env.example` 并重命名为 `.env`：
    ```cmd
@@ -40,24 +40,15 @@
    # SESSION_SECRET=your-custom-secret-key-at-least-32-chars
    # INITIAL_ADMIN_PASSWORD=admin123
    ```
-   - **`SESSION_SECRET`（可选）**：用于对用户登录会话（Cookie Token）进行 HMAC-SHA256 签名加密。本地测试可留空（使用系统内置默认密钥）；部署至正式服务器或外网时，建议取消注释并设置 32 位以上的自定义随机密钥。
-   - **`INITIAL_ADMIN_PASSWORD`（可选）**：系统在**首次启动**且尚未创建 `data/users.json` 时，自动初始化的超级管理员 `admin` 的密码。默认密码为 `admin123`。若有安全规范要求不得使用通用弱密码，可在初次启动前在此指定专属初始密码。系统一旦完成首次初始化，该变量便不再生效，后续修改密码均在系统页面内完成。
+   - **`SESSION_SECRET`（可选）**：用于对用户登录会话（Cookie Token）进行 HMAC-SHA256 签名。本地测试可留空（首次使用时在 `data/.session-secret` 生成随机密钥）；部署至正式服务器或外网时，建议取消注释并设置 32 位以上的自定义随机密钥。
+   - **`INITIAL_ADMIN_PASSWORD`（可选）**：系统在首次登录且尚无管理员时，自动初始化的超级管理员 `admin` 的密码。默认密码为 `admin123`。若有安全规范要求不得使用通用弱密码，可在初次启动前在此指定专属初始密码。系统一旦完成首次初始化，该变量便不再生效，后续修改密码均在系统页面内完成。
 4. **安装项目依赖**：
    在项目根目录下执行安装命令（使用本地项目依赖）：
    ```cmd
-   npm install
+   npm ci
    ```
 
-5. **（可选）导入初始数据库与演示测试数据**：
-   在新服务器上部署并用于测试备份功能时，可直接使用 XAMPP phpMyAdmin 或命令行将根目录下的 SQL 脚本导入 MySQL：
-   - `initial.sql`：创建基础系统数据库 `autobackup_init_db`，包含用户表、系统配置表与审计日志表结构及初始数据；
-   - `demo.sql`：创建业务演示数据库 `autobackup_demo_db`，包含客户、商品库存、订单及订单明细等丰富业务数据，便于测试多库组合备份与还原完整性。
-   
-   **通过命令行快速导入示例**：
-   ```cmd
-   C:\xampp\mysql\bin\mysql.exe -u root -p < initial.sql
-   C:\xampp\mysql\bin\mysql.exe -u root -p < demo.sql
-   ```
+5. **检查访问范围**。本项目不需要向 MySQL 导入初始化脚本。请确认 `.env`、`data/`、`.next/` 和备份目录均不对外提供静态访问。配置 `ALLOWED_SOURCE_ROOTS` 时只列入需要复制的业务目录，避免将本项目的密钥或用户数据带入 ZIP。使用 `ALLOWED_BACKUP_ROOTS` 限定可写目录。
 
 ---
 
@@ -110,7 +101,7 @@ npm run start
 
 - **配置与任务存储**：系统运行时产生的数据自动保存在 `data/` 目录（`config.json`, `schedules.json`, `history.json`, `users.json`），均已纳入 Git 忽略规则。
 - **备份文件存放**：导出的 `.sql` 文件默认存放在 `./backups/` 目录，或用户指定的自定义绝对路径（如 `D:\mysql_backups`）。
-- **定时任务守护**：只要 Node.js 进程保持运行，系统内置的调度引擎即可按设定时间在后台自动触发备份。
+- **定时任务守护**：每份数据目录启动一个常驻 Node.js 实例。不要在相同数据目录并行运行开发与生产进程，以免重复触发或覆盖 JSON 更新。
 
 ---
 
@@ -122,7 +113,7 @@ npm run start
 2. **页面提示 mysqldump Tool Missing**：
    - 检查 `.env` 中的 `MYSQLDUMP_PATH` 路径是否正确指向存在的 `mysqldump.exe`。
 3. **端口被占用 (Port 3003 in use)**：
-   - 可在 `.env` 中修改 `PORT=3004`，或使用 `npm run dev -- -p 3004` 指定端口启动。
+   - 项目脚本显式指定 `-p 3003`。临时更换端口可运行 `node node_modules/next/dist/bin/next dev -p 3004`。
 
 ---
 
@@ -134,4 +125,3 @@ npm run start
 - ⚡ [docs/MANUAL_BACKUP.md](MANUAL_BACKUP.md) - 即时手动导出备份功能
 - ⏰ [docs/SCHEDULED_BACKUP.md](SCHEDULED_BACKUP.md) - 定时自动备份调度功能
 - 📂 [docs/BACKUP_HISTORY_MANAGEMENT.md](BACKUP_HISTORY_MANAGEMENT.md) - 备份历史与文件管理功能
-

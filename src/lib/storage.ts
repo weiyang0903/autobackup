@@ -1,132 +1,66 @@
-import fs from "fs";
-import path from "path";
-import { BackupHistoryItem, ScheduleItem, SystemConfig, UserItem } from "@/types";
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import type { BackupHistoryItem, ScheduleItem, SystemConfig, UserItem } from "@/types";
 
-const DATA_DIR = path.join(process.cwd(), "data");
-const CONFIG_FILE = path.join(DATA_DIR, "config.json");
-const SCHEDULES_FILE = path.join(DATA_DIR, "schedules.json");
-const HISTORY_FILE = path.join(DATA_DIR, "history.json");
-const USERS_FILE = path.join(DATA_DIR, "users.json");
+const dataDir = path.join(/* turbopackIgnore: true */ process.cwd(), "data");
+const file = (name: string) => path.join(/* turbopackIgnore: true */ dataDir, name + ".json");
 
-/**
- * 确保数据目录及默认文件存在
- */
-function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
-
-/**
- * 安全原子写入 JSON 文件（先写临时文件再重命名，防止意外中断导致文件损坏）
- */
-function atomicWriteJson<T>(filePath: string, data: T): void {
-  ensureDataDir();
-  const tempPath = `${filePath}.${Date.now()}.tmp`;
+function write(name: string, value: unknown) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const target = file(name);
+  const temp = `${target}.${randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), "utf-8");
-    fs.renameSync(tempPath, filePath);
-  } catch (err) {
-    if (fs.existsSync(tempPath)) {
-      try {
-        fs.unlinkSync(tempPath);
-      } catch {
-        // 忽略清理临时文件时的异常
-      }
-    }
-    throw err;
+    fs.writeFileSync(temp, JSON.stringify(value, null, 2), { flag: "wx", mode: 0o600 });
+    fs.renameSync(temp, target);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
   }
 }
 
-/**
- * 安全读取 JSON 文件（若文件不存在则原子写入干净的默认值，绝不从 .example 盲目拷贝示例数据）
- */
-function safeReadJson<T>(filePath: string, defaultValue: T): T {
-  ensureDataDir();
-  if (!fs.existsSync(filePath)) {
-    atomicWriteJson(filePath, defaultValue);
-    return defaultValue;
-  }
-
+// Only a missing file is a first run. Never replace unreadable or malformed data.
+function read<T>(name: string, fallback: T): T {
+  let data: string;
   try {
-    const content = fs.readFileSync(filePath, "utf-8");
-    return JSON.parse(content) as T;
-  } catch (err) {
-    console.error(`Failed to read JSON from ${filePath}:`, err);
-    return defaultValue;
+    data = fs.readFileSync(file(name), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    write(name, fallback);
+    return fallback;
   }
+  const value = JSON.parse(data);
+  if (!value || typeof value !== "object" || Array.isArray(value) !== Array.isArray(fallback)) {
+    throw new Error(`Invalid data in ${name}.json`);
+  }
+  return value;
 }
 
-// ========================
-// 配置读取与更新
-// ========================
-
-export function getSystemConfig(): SystemConfig {
-  return safeReadJson<SystemConfig>(CONFIG_FILE, {
-    defaultBackupDir: process.env.DEFAULT_BACKUP_DIR || "./backups",
-    compressionEnabled: false,
-    keepDays: 30,
-  });
+export function listVersion(name: "history" | "schedules" | "users") {
+  const stat = fs.statSync(file(name), { bigint: true, throwIfNoEntry: false });
+  return stat && `W/"${name}-${stat.ino}-${stat.mtimeNs}-${stat.ctimeNs}-${stat.size}"`;
 }
 
-export function saveSystemConfig(config: SystemConfig): void {
-  atomicWriteJson(CONFIG_FILE, config);
+export const getSystemConfig = () => read<SystemConfig>("config", {
+  defaultBackupDir: process.env.DEFAULT_BACKUP_DIR || "./backups",
+  compressionEnabled: false, keepDays: 30,
+});
+export const saveSystemConfig = (config: SystemConfig) => write("config", config);
+export const getSchedules = () => read<ScheduleItem[]>("schedules", []);
+export const saveSchedules = (items: ScheduleItem[]) => write("schedules", items);
+export const getUsers = () => read<UserItem[]>("users", []);
+export const saveUsers = (users: UserItem[]) => write("users", users);
+export const getHistory = () => read<BackupHistoryItem[]>("history", []);
+
+export function addHistoryItem(item: BackupHistoryItem) {
+  write("history", [item, ...getHistory()]);
 }
 
-// ========================
-// 定时任务读写
-// ========================
-
-export function getSchedules(): ScheduleItem[] {
-  return safeReadJson<ScheduleItem[]>(SCHEDULES_FILE, []);
-}
-
-export function saveSchedules(schedules: ScheduleItem[]): void {
-  atomicWriteJson(SCHEDULES_FILE, schedules);
-}
-
-// ========================
-// 历史记录读写
-// ========================
-
-export function getHistory(): BackupHistoryItem[] {
-  return safeReadJson<BackupHistoryItem[]>(HISTORY_FILE, []);
-}
-
-export function addHistoryItem(item: BackupHistoryItem): void {
+export function deleteHistoryItem(id: string) {
   const list = getHistory();
-  // 最新的记录放在最前
-  list.unshift(item);
-  atomicWriteJson(HISTORY_FILE, list);
-}
-
-export function deleteHistoryItem(id: string): BackupHistoryItem | null {
-  const list = getHistory();
-  const index = list.findIndex((x) => x.id === id);
-  if (index === -1) return null;
+  const index = list.findIndex(item => item.id === id);
+  if (index < 0) return null;
   const [removed] = list.splice(index, 1);
-  atomicWriteJson(HISTORY_FILE, list);
+  write("history", list);
   return removed;
-}
-
-// ========================
-// 用户数据读写 (RBAC)
-// ========================
-
-export function getUsers(): UserItem[] {
-  return safeReadJson<UserItem[]>(USERS_FILE, []);
-}
-
-export function saveUsers(users: UserItem[]): void {
-  atomicWriteJson(USERS_FILE, users);
-}
-
-export function getUserByUsername(username: string): UserItem | null {
-  const users = getUsers();
-  return users.find((u) => u.username.toLowerCase() === username.toLowerCase()) || null;
-}
-
-export function getUserById(id: string): UserItem | null {
-  const users = getUsers();
-  return users.find((u) => u.id === id) || null;
 }

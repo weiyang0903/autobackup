@@ -1,250 +1,104 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Header } from "@/components/Header";
 import { StatusAlert } from "@/components/StatusAlert";
 import { DatabaseSelector } from "@/components/DatabaseSelector";
 import { ManualBackupCard } from "@/components/ManualBackupCard";
 import { ScheduleManager } from "@/components/ScheduleManager";
 import { BackupHistoryTable } from "@/components/BackupHistoryTable";
-import { DatabaseInfo, SystemStatus, BackupHistoryItem, UserPublicInfo } from "@/types";
+import { message, request, useList } from "@/components/client";
+import type { DatabaseInfo, SystemStatus, UserPublicInfo } from "@/types";
 
 export default function HomePage() {
+  const [user, setUser] = useState<UserPublicInfo>();
+  const [error, setError] = useState("");
+  const authenticate = useCallback(async () => {
+    try {
+      const data = await request<{ user: UserPublicInfo }>("auth/me");
+      setUser(data.user);
+      setError("");
+    } catch (err) {
+      setUser(undefined);
+      setError(message(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    authenticate();
+    const check = () => { if (!document.hidden) authenticate(); };
+    document.addEventListener("visibilitychange", check);
+    return () => document.removeEventListener("visibilitychange", check);
+  }, [authenticate]);
+
+  if (user) return <Dashboard key={user.id} user={user} authenticate={authenticate} />;
+  return (
+    <main className="min-h-screen flex items-center justify-center text-sm text-slate-600 gap-3">
+      {error || "Checking authentication..."}
+      {error && <button className="action" onClick={authenticate}>Retry</button>}
+    </main>
+  );
+}
+
+function Dashboard({ user, authenticate }: { user: UserPublicInfo; authenticate: () => void }) {
   const [status, setStatus] = useState<SystemStatus | null>(null);
-  const [currentUser, setCurrentUser] = useState<UserPublicInfo | null>(null);
   const [databases, setDatabases] = useState<DatabaseInfo[]>([]);
-  const [history, setHistory] = useState<BackupHistoryItem[]>([]);
-  const [selectedDatabases, setSelectedDatabases] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const history = useList("history");
+  const schedules = useList("schedules");
 
-  const [loadingStatus, setLoadingStatus] = useState(true);
-  const [loadingDatabases, setLoadingDatabases] = useState(true);
-  const [loadingHistory, setLoadingHistory] = useState(true);
-  const [authChecking, setAuthChecking] = useState(true);
-
-  // 0. 获取当前登录用户信息
-  const fetchCurrentUser = useCallback(async (): Promise<boolean> => {
-    try {
-      const res = await fetch("/api/auth/me");
-      if (res.status === 401 || !res.ok) {
-        window.location.href = "/login";
-        return false;
-      }
-      const data = await res.json();
-      if (data.success && data.user) {
-        setCurrentUser(data.user);
-        return true;
-      } else {
-        window.location.href = "/login";
-        return false;
-      }
-    } catch (err) {
-      console.error("Failed to fetch current user:", err);
-      window.location.href = "/login";
-      return false;
-    } finally {
-      setAuthChecking(false);
-    }
+  const load = useCallback(async () => {
+    setLoading(true);
+    const [system, result] = await Promise.allSettled([
+      request<SystemStatus>("system/status"), request<{ databases: DatabaseInfo[] }>("databases"),
+    ]);
+    const next = system.status === "fulfilled" ? system.value : null;
+    const list = result.status === "fulfilled" ? result.value.databases : [];
+    const available = new Set(list.map(db => db.name));
+    setStatus(next);
+    setDatabases(list);
+    if (result.status === "fulfilled") setSelected(previous => previous.filter(name => available.has(name)));
+    setError(system.status === "rejected" ? message(system.reason) :
+      result.status === "rejected" && next?.mysqlConnected ? message(result.reason) : "");
+    setLoading(false);
   }, []);
+  useEffect(() => { load(); }, [load]);
 
-  // 1. 获取系统连通性与配置
-  const fetchStatus = useCallback(async () => {
-    setLoadingStatus(true);
-    try {
-      const res = await fetch("/api/system/status");
-      if (res.status === 401) {
-        window.location.href = "/login";
-        return;
-      }
-      const data = await res.json();
-      setStatus(data);
-    } catch (err) {
-      console.error("Failed to fetch system status:", err);
-    } finally {
-      setLoadingStatus(false);
-    }
-  }, []);
-
-  // 2. 获取 MySQL 数据库列表
-  const fetchDatabases = useCallback(async () => {
-    setLoadingDatabases(true);
-    try {
-      const res = await fetch("/api/databases");
-      if (res.status === 401) {
-        window.location.href = "/login";
-        return;
-      }
-      const data = await res.json();
-      if (data.success) {
-        setDatabases(data.databases);
-      } else {
-        setDatabases([]);
-      }
-    } catch (err) {
-      console.error("Failed to fetch databases:", err);
-      setDatabases([]);
-    } finally {
-      setLoadingDatabases(false);
-    }
-  }, []);
-
-  // 3. 获取备份历史 (支持 silent 静默更新，不触发表格全屏 Loading 闪烁)
-  const fetchHistory = useCallback(async (silent = false) => {
-    if (!silent) setLoadingHistory(true);
-    try {
-      const res = await fetch("/api/history");
-      if (res.status === 401) {
-        window.location.href = "/login";
-        return;
-      }
-      const data = await res.json();
-      if (data.success) {
-        setHistory(data.history);
-      }
-    } catch (err) {
-      console.error("Failed to fetch backup history:", err);
-    } finally {
-      if (!silent) setLoadingHistory(false);
-    }
-  }, []);
-
-  // 调度组件静默刷新标记
-  const [scheduleRefreshKey, setScheduleRefreshKey] = useState(0);
-
-  // 全局数据初始化与手动刷新
-  const refreshAll = useCallback(async () => {
-    const isAuthed = await fetchCurrentUser();
-    if (!isAuthed) return;
-    fetchStatus();
-    fetchDatabases();
-    fetchHistory();
-    setScheduleRefreshKey((prev) => prev + 1);
-  }, [fetchCurrentUser, fetchStatus, fetchDatabases, fetchHistory]);
-
-  useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
-
-  // 4. 定时静默拉取 (每 5 秒自动同步最新自动备份历史与调度执行状态，无需手动刷新页面)
-  useEffect(() => {
-    const timer = setInterval(() => {
-      // 若当前页面处于后台非激活状态，跳过以节省系统资源
-      if (typeof document !== "undefined" && document.hidden) {
-        return;
-      }
-      fetchHistory(true);
-      setScheduleRefreshKey((prev) => prev + 1);
-    }, 5000);
-
-    return () => clearInterval(timer);
-  }, [fetchHistory]);
-
-  // 5. 监听浏览器标签页激活事件 (切回页面时立即核对一次最新数据)
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        fetchCurrentUser().then((authed) => {
-          if (authed) {
-            fetchHistory(true);
-            setScheduleRefreshKey((prev) => prev + 1);
-          }
-        });
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [fetchCurrentUser, fetchHistory]);
-
-  if (authChecking && !currentUser) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm font-medium text-slate-500">Checking authentication...</p>
-        </div>
-      </div>
-    );
+  function refreshAll() {
+    authenticate();
+    load();
+    history.refresh();
+    schedules.refresh();
   }
 
-  const availableDbNames = databases.map((d) => d.name);
-
+  const defaultBackupDir = status?.defaultBackupDir || "./backups";
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 pb-16">
-      {/* Top Bar */}
-      <Header
-        status={status}
-        loading={loadingStatus || loadingDatabases || loadingHistory}
-        onRefresh={refreshAll}
-        currentUser={currentUser}
-      />
-
-      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6 flex-1">
-        {/* Connection or Path Error Warning */}
+    <div className="min-h-screen pb-16">
+      <Header status={status} loading={loading} onRefresh={refreshAll} currentUser={user} />
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
+        {error && <StatusAlert type="error" message={error} />}
         {status && !status.mysqlConnected && (
-          <StatusAlert
-            type="error"
-            title="MySQL Connection Error"
-            message={
-              status.errorMessage ||
-              "Could not connect to MySQL server. Please verify that XAMPP MySQL service is running and .env credentials are correct."
-            }
-          />
+          <StatusAlert type="error" title="MySQL Connection Error" message={status.errorMessage || "MySQL offline"} />
         )}
-
-        {status && status.mysqlConnected && !status.mysqldumpAvailable && (
-          <StatusAlert
-            type="warning"
-            title="mysqldump Tool Missing"
-            message={`The mysqldump executable was not found at '${status.mysqldumpPath}'. Please verify your XAMPP installation path in .env.`}
-          />
+        {status?.mysqlConnected && !status.mysqldumpAvailable && (
+          <StatusAlert type="warning" title="mysqldump Tool Missing" message={status.mysqldumpPath} />
         )}
-
-        {/* Section 1: Database Selection & Immediate Export */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2">
-            <DatabaseSelector
-              databases={databases}
-              selected={selectedDatabases}
-              onChange={setSelectedDatabases}
-              loading={loadingDatabases}
-            />
-          </div>
-
-          <div className="lg:col-span-1">
-            <ManualBackupCard
-              selectedDatabases={selectedDatabases}
-              defaultBackupDir={status?.defaultBackupDir || "./backups"}
-              onBackupSuccess={() => {
-                fetchHistory();
-              }}
-            />
-          </div>
+          <DatabaseSelector databases={databases} selected={selected} onChange={setSelected} loading={loading} />
+          <ManualBackupCard selectedDatabases={selected} defaultBackupDir={defaultBackupDir}
+            disabled={loading || !status?.mysqlConnected || !status.mysqldumpAvailable || !databases.length}
+            onComplete={history.refresh} />
         </div>
-
-        {/* Section 2: Automated Schedule (Cron) Management */}
-        <div>
-          <ScheduleManager
-            availableDatabases={availableDbNames}
-            defaultBackupDir={status?.defaultBackupDir || "./backups"}
-            refreshTrigger={scheduleRefreshKey}
-          />
-        </div>
-
-        {/* Section 3: Backup History & Download Files */}
-        <div>
-          <BackupHistoryTable
-            history={history}
-            loading={loadingHistory}
-            onRefresh={fetchHistory}
-            currentUserRole={currentUser?.role}
-          />
-        </div>
+        {schedules.error && <StatusAlert type="error" title="Schedules" message={schedules.error} />}
+        <ScheduleManager schedules={schedules.items} onRefresh={schedules.refresh}
+          availableDatabases={databases.map(db => db.name)} defaultBackupDir={defaultBackupDir} />
+        {history.error && <StatusAlert type="error" title="Backup history" message={history.error} />}
+        <BackupHistoryTable history={history.items} onRefresh={history.refresh} currentUserRole={user.role} />
       </main>
-
-      {/* Footer */}
-      <footer className="mt-12 py-6 border-t border-slate-200 text-center text-xs text-slate-400">
-        <p>XAMPP MySQL AutoBackup Manager • Node.js & React Full-stack Platform</p>
+      <footer className="mt-12 py-6 border-t border-slate-200 text-center text-xs text-slate-500">
+        XAMPP MySQL AutoBackup Manager
       </footer>
     </div>
   );

@@ -26,6 +26,7 @@ tmp/
 
 # Runtime data files (keep *.example in git, ignore actual json files)
 data/*.json
+data/.session-secret
 !data/*.example
 !data/*.json.example
 

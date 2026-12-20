@@ -30,10 +30,11 @@ export function StatusAlert({
 
   return (
     <div
+      role={type === "error" ? "alert" : "status"}
       className={`border rounded-lg p-4 flex items-start gap-3 shadow-sm ${styles[type]}`}
     >
       {icons[type]}
-      <div className="flex-1 text-sm">
+      <div className="flex-1 min-w-0 text-sm">
         {title && <div className="font-semibold mb-1">{title}</div>}
         <div className="leading-relaxed break-words">{message}</div>
       </div>

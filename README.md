@@ -1,6 +1,6 @@
 # XAMPP MySQL 自动备份与管理系统 (AutoBackup)
 
-![Next.js 16](https://img.shields.io/badge/Next.js-16.4.1-black?style=flat-square&logo=next.js)
+![Next.js 16](https://img.shields.io/badge/Next.js-16.5.2-black?style=flat-square&logo=next.js)
 ![React 19](https://img.shields.io/badge/React-19.2.8-61dafb?style=flat-square&logo=react)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6?style=flat-square&logo=typescript)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.3-38b2ac?style=flat-square&logo=tailwind-css)
@@ -25,8 +25,8 @@
 - **可视化目录浏览选择**：内置 Windows 磁盘目录树浏览器，可自动识别挂载盘符（`C:\`, `D:\` 等）并支持层级展开点选，简化备份源路径配置。
 - **流式 ZIP 打包与下载**：基于 `archiver` 引擎实现按历史记录精准隔离的 HTTP Chunked 流式归档下载，解压即可直接查看独立的 `.sql` 脚本与源文件夹。
 - **安全审计与级联清理**：全流程记录触发方式与操作人员用户名（`triggeredBy`）；删除历史记录时联动清理物理文件，并自动自底向上递归清理变空的日期父级目录，杜绝磁盘残留。
-- **用户认证与分权控制 (RBAC)**：内置管理员（Admin）与操作员（Operator）双角色权限隔离，全站受 Web Crypto HMAC-SHA256 签名会话与 HttpOnly Cookie 保护。
-- **实时无感后台同步**：前端内置 5 秒后台静默轮询与 Page Visibility 页面可见性感知，自动捕获定时任务执行结果，无全屏 Loading 闪烁。
+- **用户认证与分权控制 (RBAC)**：内置管理员（Admin）与操作员（Operator）双角色权限隔离，全站受 Node.js HMAC-SHA256 签名会话与 HttpOnly Cookie 保护。
+- **后台同步**：页面可见时每 5 秒核对历史和调度的 ETag，内容未变时跳过重复下载和渲染，历史表每页展示 50 条。
 
 ---
 
@@ -46,11 +46,14 @@ cd c:\xampp\htdocs\autobackup
 copy .env.example .env
 
 # 3. 安装依赖包
-npm install
+npm ci
 ```
 
 ### 2.3 默认登录凭据
-系统开箱即用，初次启动时将自动初始化超级管理员账号：
+
+首次开放访问前请设置独立的管理员密码与 `SESSION_SECRET`。密钥留空时首次签名会生成 `data/.session-secret`，使用旧版内置密钥的会话需要重新登录。请将项目、数据和备份放在 Web 静态服务目录之外，并通过 `ALLOWED_SOURCE_ROOTS` 与 `ALLOWED_BACKUP_ROOTS` 限定业务目录。
+
+首次提交登录请求且没有管理员时，系统自动初始化管理员账号。
 - **访问地址**：`http://localhost:3003`
 - **默认用户名**：`admin`
 - **默认初始密码**：`admin123`（可在 `.env` 中通过 `INITIAL_ADMIN_PASSWORD` 预先自定义）
@@ -95,13 +98,13 @@ npm run start
 3. **高强度加盐密码存储 (scrypt + Salt + Timing-Safe)**：
    - 用户密码采用 Node.js 原生 `crypto.scrypt` 强哈希算法（`keylen=64`），搭配 16 字节随机盐值存储，杜绝彩虹表碰撞；
    - 密码校验使用 `crypto.timingSafeEqual` 进行常数时间比对，抵御时序侧信道攻击（Timing Attacks）。
-4. **防篡改轻量会话 (Web Crypto HMAC-SHA256)**：
+4. **防篡改轻量会话 (Node.js HMAC-SHA256)**：
    - 登录状态基于服务端 HMAC-SHA256 签名 Token；
    - 会话通过安全 Cookie 传输，严格设置 `HttpOnly`（防御 XSS 脚本窃取）与 `SameSite=Lax`（防御 CSRF 攻击），默认有效期 7 天。
 5. **系统注入与路径穿透防护**：
-   - **命令/SQL 注入防御**：数据库名称强制经过 `^[a-zA-Z0-9_\-$]+$` 白名单正则严格校验；
+   - **命令/SQL 注入防御**：数据库名限 1 至 64 个英文字母、数字、下划线、美元符号或短横线，首字符不能是短横线；
    - **防自包含死循环（Anti-Recursion）**：源文件夹添加时通过 `path.relative` 严格检测，杜绝将备份目标目录自身作为源文件夹备份导致的磁盘爆满死循环；
-   - **防路径穿越**：下载与删除接口严格以历史记录的合法 UUID 为准，禁止前端传参任意物理路径。
+   - **防路径穿越**：下载与删除接口严格以历史记录的ID 为准，禁止前端传参任意物理路径。
 6. **操作审计日志追溯**：
    - 手动触发的导出均自动记录操作人用户名（`triggeredBy`），操作责任到人。
 
@@ -116,7 +119,7 @@ autobackup/
 ├── package.json                 # 项目依赖定义与启动脚本 (-p 3003)
 ├── postcss.config.mjs           # Tailwind CSS v4 PostCSS 配置
 ├── tsconfig.json                # TypeScript 编译配置
-├── initial.sql / demo.sql       # 初始系统库与测试业务数据导入脚本
+├── tests/                       # 隔离回归测试和历史轮询基准
 ├── backups/                     # 默认物理备份存放目录 (按规范自动分层归档)
 │   ├── Immediate_Manual_Export/ # 手动导出专属目录 (按 YYYY-MM-DD 子目录归档)
 │   └── [scheduleName]_[id]/     # 定时任务专属目录 (按 YYYY-MM-DD/HH_mm_ss 深度归档)
@@ -140,11 +143,13 @@ autobackup/
     ├── types/
     │   └── index.ts             # 全局 TypeScript 接口与类型定义
     ├── lib/
-    │   ├── auth.ts              # 密码哈希、会话签发、脱敏与初始 Admin 机制
+    │   ├── api.ts / errors.ts   # 请求校验、鉴权、条件响应和错误处理
+    │   ├── auth.ts / session.ts # 密码哈希、会话签发、脱敏与初始管理员机制
+    │   ├── backupFiles.ts       # 备份文件清单、下载校验、物理清理
     │   ├── db.ts                # MySQL 连接测试、SHOW DATABASES 与表容量统计
     │   ├── dump.ts              # 备份核心流水线 (mysqldump 导出与文件夹递归复制)
     │   ├── scheduler.ts         # Cron 编译引擎与 node-cron 运行时任务管理器
-    │   ├── storage.ts           # 原子写入 (atomicWriteJson) 与安全读取模块
+    │   ├── storage.ts           # 本地 JSON 原子替换、读取与文件版本
     │   └── validation.ts        # 路径安全、防死循环与合法性校验工具
     ├── components/
     │   ├── Header.tsx           # 顶部导航、运行状态指示灯、用户信息与功能入口
@@ -181,10 +186,14 @@ autobackup/
 3. **服务端监听端口**：
    - 本系统统一配置运行在 **`3003`** 端口上，有效规避了常规 `3000` 端口与其他 Node.js / React 项目冲突的问题。
 4. **原子文件写入与纯净初始化**：
-   - 系统所有配置与业务记录的写入均采用原子化写入（先写入 `.tmp` 临时文件，完成后重命名覆盖），确保断电或意外中断不会破坏数据文件；
+   - 系统所有配置与业务记录的写入均采用原子化写入（先写入 `.tmp` 临时文件，完成后重命名覆盖），读取或解析出错时停止更新并保留原文件，断电后的恢复仍需独立副本；
    - 系统在全新部署或清空数据时，严格初始化为空状态，**绝不会自动拷贝 `.example` 模板中的假数据**。
 5. **后台定时任务常驻**：
-   - 定时备份由 Node.js 进程内部的 `node-cron` 调度驱动。如需实现服务器开机自启或后台守护，推荐使用 Windows 任务计划程序、PM2 或 NSSM 将 `npm run start` 注册为系统服务。
+   - 每个数据目录仅运行一个 Node.js 实例。调度器与 JSON 更新都在该实例内协调，请勿让开发和生产进程共用数据目录同时运行。
+
+### 本地验证
+
+使用项目内的依赖运行 `npm run typecheck`、`npm test`、`npm run build` 和 `npm run benchmark`。Windows 上可用 `npm.cmd`，无需修改 PowerShell 策略。测试与基准使用临时数据和模拟导出进程，具体范围见[技术评审与验证记录](docs/ENGINEERING_REVIEW.md)。
 
 ---
 
